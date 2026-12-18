@@ -22,7 +22,7 @@ def restore(c,state):
     for table,columns in TABLES.items():
         c.executemany('INSERT INTO '+table+'('+','.join(columns)+') VALUES('+','.join('?' for _ in columns)+')',[tuple(row.get(column) for column in columns) for row in state.get(table,[])])
 
-def record(c,hotel_id,variants,stamp,max_departure,unconfirmed_lengths=frozenset()):
+def record(c,hotel_id,variants,stamp,max_departure,unconfirmed_lengths=frozenset(),confirmed_missing=frozenset()):
     current={(v['code'],v['date'],v['nights']):v for v in variants if isinstance(v.get('nights'),int) and v['nights']>=6}
     def event(old,status,key,price=None):
         if old and old['status']!=status:
@@ -36,6 +36,10 @@ def record(c,hotel_id,variants,stamp,max_departure,unconfirmed_lengths=frozenset
         c.execute("INSERT INTO stay_offers(hotel_id,airport_code,departure_date,nights,days,url,return_airport,return_name,last_seen_at,status,price) VALUES(?,?,?,?,?,?,?,?,?,'available',?) ON CONFLICT(hotel_id,airport_code,departure_date,nights) DO UPDATE SET days=excluded.days,url=excluded.url,return_airport=excluded.return_airport,return_name=excluded.return_name,last_seen_at=excluded.last_seen_at,status=excluded.status,price=excluded.price",(hotel_id,*key,v.get('days'),v.get('url'),v.get('return_code'),v.get('return_name'),stamp,v['price']))
     for old in c.execute("SELECT * FROM stay_offers WHERE hotel_id=? AND departure_date>=date('now') AND departure_date<=?",(hotel_id,max_departure)).fetchall():
         key=old['airport_code'],old['departure_date'],old['nights']
-        if key not in current and (old['airport_code'],old['days']) not in unconfirmed_lengths:
-            event(old,'unavailable',key)
-            c.execute("UPDATE stay_offers SET status='unavailable' WHERE hotel_id=? AND airport_code=? AND departure_date=? AND nights=?",(hotel_id,*key))
+        if key not in current:
+            if (old['airport_code'],old['days']) in unconfirmed_lengths and key not in confirmed_missing:
+                event(old,'unknown',key)
+                c.execute("UPDATE stay_offers SET status='unknown' WHERE hotel_id=? AND airport_code=? AND departure_date=? AND nights=?",(hotel_id,*key))
+            else:
+                event(old,'unavailable',key)
+                c.execute("UPDATE stay_offers SET status='unavailable' WHERE hotel_id=? AND airport_code=? AND departure_date=? AND nights=?",(hotel_id,*key))
